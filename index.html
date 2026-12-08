@@ -11,24 +11,36 @@
 :root{color-scheme:dark;--bg:#1b1140;--panel:#2a1b5c;--txt:#fff4e8;--mute:#b9a9e0;--hot:#ff5fa2;--sun:#ffb347}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--txt);font:16px "Avenir Next",system-ui,sans-serif;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px)}
-header{position:sticky;top:0;padding:env(safe-area-inset-top) 0 14px;background:linear-gradient(var(--bg) 85%,transparent)}
 h1{font:800 40px/1.05 "AvenirNextCondensed-Heavy","Avenir Next Condensed",sans-serif;margin:18px 0 4px;color:var(--sun);overflow-wrap:anywhere}
 p{margin:0;color:var(--mute)}
 button,input{font:inherit;color:inherit;border:0;border-radius:10px;padding:12px}
 button{background:var(--panel)}
 input{width:100%;background:var(--panel);margin-bottom:8px}
 h2{font-size:18px;color:var(--hot);margin:22px 0 8px}
-#list{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -16px;padding:8px 19vw;scrollbar-width:none}
-.st{flex:0 0 62vw;max-width:280px;scroll-snap-align:center;padding:0;background:none;text-align:center}
-.st .art{display:grid;place-items:center;aspect-ratio:1;border-radius:50%;overflow:hidden;background:var(--panel);border:5px solid transparent;font-size:64px;font-weight:800;margin-bottom:8px}
-.st img{width:100%;height:100%;object-fit:cover}
-.st.on .art{border-color:var(--hot);box-shadow:0 0 30px var(--hot)}
-.st small{display:block;color:var(--mute)}
-#stop,#edit{margin-top:10px;width:100%}
+#list{display:flex;gap:10px;overflow-x:auto;margin:20px -16px 0;padding:10px calc(50vw - min(14vw,65px));scrollbar-width:none;scroll-snap-type:x proximity}
+.st{flex:0 0 min(28vw,130px);aspect-ratio:1;padding:0;overflow:hidden;border:4px solid transparent;border-radius:4px;scroll-snap-align:center;font-weight:800;overflow-wrap:anywhere}
+.st img{display:block;width:100%;height:100%;object-fit:cover}
+.st.on{border-color:#fff;transform:scale(1.1)}
+#bar{height:4px;width:50%;margin:8px auto 18px;background:#fff4}
+#dot{height:100%;background:#fff}
+header{text-align:center;text-shadow:0 1px 4px #000}
+header h1{font-size:28px;color:#fff;text-transform:uppercase;margin:0 0 6px}
+header p{color:#fff;font-weight:600}
+header #kind{color:var(--mute);font-weight:400;font-size:14px}
+#bg{position:fixed;inset:-40px;z-index:-1;background:center/cover;filter:blur(24px) brightness(.45)}
+#edit{margin-top:10px;width:100%}
+#ctl{display:flex;gap:10px;margin-top:12px}
+#ctl button{flex:1;font-size:26px}
+#ctl #pp{background:var(--hot);color:var(--bg)}
+#toggle{display:block;margin:24px auto 0}
 #edit label{display:block;margin:10px 0}
 </style></head><body>
-<header><h1 id="now">Radio éteinte</h1><p id="track">Choisis une station.</p><button id="stop">Couper la radio</button></header>
+<div id="bg"></div>
 <main id="list"></main>
+<div id="bar" hidden><div id="dot"></div></div>
+<header><h1 id="now">Radio éteinte</h1><p id="track">Choisis une station.</p><p id="artist"></p><p id="kind"></p><div id="ctl"><button id="prev" aria-label="Titre précédent">⏮︎</button><button id="pp" aria-label="Lecture ou pause">▶︎</button><button id="next" aria-label="Titre suivant">⏭︎</button></div></header>
+<button id="toggle">Gérer les radios</button>
+<section id="manage" hidden>
 <div id="edit" hidden><label>Image de la station en cours <input id="img" type="file" accept="image/*"></label><label>Ajouter des titres à la radio en cours <input id="more" type="file" accept="audio/*,.mp3,.m4a" multiple></label><button id="del">Retirer cette station</button></div>
 <h2>Ajouter une station</h2>
 <input id="style" placeholder="Style (rock, rap, électro…)">
@@ -36,7 +48,8 @@ h2{font-size:18px;color:var(--hot);margin:22px 0 8px}
 <input id="files" type="file" accept="audio/*,.mp3" multiple>
 <label>Image (facultative) <input id="pic" type="file" accept="image/*"></label>
 <button id="add">Enregistrer la station</button>
-<p id="msg" role="status">Version 4</p>
+<p id="msg" role="status">Version 6</p>
+</section>
 <audio id="a" preload="auto"></audio>
 <script>
 const $=id=>document.getElementById(id);
@@ -79,27 +92,33 @@ function playAt(i,pos){
   a.onloadedmetadata=()=>{if(pos)a.currentTime=pos};
   a.play().catch(()=>$('track').textContent='Touche à nouveau la station pour lancer le son.');
   $('now').textContent=cur.name;
-  $('track').textContent=t.name.replace(/\.\w+$/,'');
-  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:$('track').textContent,artist:cur.name,album:cur.style});
+  const parts=t.name.replace(/\.\w+$/,'').split(' - ');
+  const artist=parts.length>1?parts.shift():'';
+  $('track').textContent=parts.join(' - ');$('artist').textContent=artist;$('kind').textContent=cur.style;
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:$('track').textContent,artist:artist||cur.name,album:cur.name});
 }
 function tune(s){cur=s;playAt(...live(s));render()}
 function zap(d){if(stations.length)tune(stations[(stations.indexOf(cur)+d+stations.length)%stations.length])}
-function off(){$('a').pause();cur=null;$('now').textContent='Radio éteinte';$('track').textContent='Choisis une station.';render()}
+function off(){$('a').pause();cur=null;$('now').textContent='Radio éteinte';$('track').textContent='Choisis une station.';$('artist').textContent=$('kind').textContent='';render()}
 let imgs=[];
 function render(){
   const box=$('list'),x=box.scrollLeft;box.textContent='';
   imgs.forEach(u=>URL.revokeObjectURL(u));imgs=[];
   $('edit').hidden=!cur;$('del').textContent='Retirer cette station';
-  if(!stations.length)box.textContent='Aucune station. Ajoutes-en une ci-dessous.';
+  if(!stations.length)box.textContent='Aucune station. Touche « Gérer les radios » pour en ajouter une.';
   stations.sort((a,b)=>a.style.localeCompare(b.style)||a.name.localeCompare(b.name));
   for(const s of stations){
-    const b=document.createElement('button'),art=document.createElement('span'),n=document.createElement('strong'),st=document.createElement('small');
-    b.className=s===cur?'st on':'st';art.className='art';n.textContent=s.name;st.textContent=s.style;
-    if(s.image){const i=new Image();i.src=URL.createObjectURL(s.image);imgs.push(i.src);i.alt='';art.append(i)}
-    else art.textContent=s.name[0].toUpperCase();
-    b.append(art,n,st);b.onclick=()=>tune(s);box.append(b);
+    const b=document.createElement('button');
+    b.className=s===cur?'st on':'st';b.setAttribute('aria-label',s.name);
+    if(s.image){const i=new Image();i.src=URL.createObjectURL(s.image);imgs.push(i.src);i.alt='';b.append(i)}
+    else b.textContent=s.name;
+    b.onclick=()=>tune(s);box.append(b);
   }
   box.scrollLeft=x;
+  const n=stations.indexOf(cur),on=box.querySelector('.on');
+  $('bg').style.backgroundImage=on?.firstChild?.src?'url('+on.firstChild.src+')':'';
+  $('bar').hidden=n<0;
+  if(n>=0){$('dot').style.width=100/stations.length+'%';$('dot').style.marginLeft=100*n/stations.length+'%';on.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'})}
 }
 $('img').onchange=async()=>{
   const s=cur,f=$('img').files[0];if(!s||!f)return;
@@ -145,16 +164,31 @@ $('add').onclick=async()=>{
     stations.push({...s,list:program(tracks,s.id%2147483646+1)});
     $('msg').textContent=tracks.length+' fichiers enregistrés.';
     $('name').value=$('files').value=$('pic').value='';render();
+    if(tracks.length===files.length)$('toggle').click();
   }catch(e){$('msg').textContent='Import impossible : '+e.message}
   $('add').disabled=false;
 };
 $('a').onended=()=>cur&&playAt((idx+1)%cur.list.length,0);
-$('stop').onclick=off;
+function toggle(){const a=$('a');if(!cur)return;a.paused?a.play().catch(()=>{}):a.pause()}
+function skip(d){
+  if(!cur)return;
+  if(d<0&&$('a').currentTime>3){$('a').currentTime=0;$('a').play().catch(()=>{});return}
+  playAt((idx+d+cur.list.length)%cur.list.length,0);
+}
+$('pp').onclick=toggle;
+$('prev').onclick=()=>skip(-1);
+$('next').onclick=()=>skip(1);
+$('a').onplay=()=>$('pp').textContent='⏸\ufe0e';
+$('a').onpause=()=>$('pp').textContent='▶\ufe0e';
+$('toggle').onclick=()=>{
+  const m=$('manage');m.hidden=!m.hidden;
+  $('toggle').textContent=m.hidden?'Gérer les radios':'Fermer la gestion';
+};
 if('mediaSession'in navigator){
   const m=navigator.mediaSession;
-  m.setActionHandler('nexttrack',()=>zap(1));
-  m.setActionHandler('previoustrack',()=>zap(-1));
-  m.setActionHandler('play',()=>cur&&tune(cur));
+  m.setActionHandler('nexttrack',()=>skip(1));
+  m.setActionHandler('previoustrack',()=>skip(-1));
+  m.setActionHandler('play',()=>cur&&$('a').play());
   m.setActionHandler('pause',()=>$('a').pause());
 }
 (async()=>{
@@ -164,6 +198,6 @@ if('mediaSession'in navigator){
   stations=(await req(store('readonly').getAll())).map(s=>({...s,list:program(s.tracks,s.id%2147483646+1)}));
   render();
   navigator.storage?.persist?.();
-})().catch(e=>$('msg').textContent='Stockage indisponible : '+e.message);
+})().catch(e=>{$('manage').hidden=false;$('msg').textContent='Stockage indisponible : '+e.message});
 navigator.serviceWorker?.register('sw.js');
 </script></body></html>
