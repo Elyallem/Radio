@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Radio de nuit</title>
+<style>
+:root{color-scheme:dark;--bg:#1b1140;--panel:#2a1b5c;--txt:#fff4e8;--mute:#b9a9e0;--hot:#ff5fa2;--sun:#ffb347}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px "Avenir Next",system-ui,sans-serif;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px)}
+header{position:sticky;top:0;padding:env(safe-area-inset-top) 0 14px;background:linear-gradient(var(--bg) 85%,transparent)}
+h1{font:800 40px/1.05 "AvenirNextCondensed-Heavy","Avenir Next Condensed",sans-serif;margin:18px 0 4px;color:var(--sun);overflow-wrap:anywhere}
+p{margin:0;color:var(--mute)}
+button,input{font:inherit;color:inherit;border:0;border-radius:10px;padding:12px}
+button{background:var(--panel)}
+input{width:100%;background:var(--panel);margin-bottom:8px}
+h2{font-size:18px;color:var(--hot);margin:22px 0 8px}
+#list{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -16px;padding:8px 19vw;scrollbar-width:none}
+.st{flex:0 0 62vw;max-width:280px;scroll-snap-align:center;padding:0;background:none;text-align:center}
+.st .art{display:grid;place-items:center;aspect-ratio:1;border-radius:50%;overflow:hidden;background:var(--panel);border:5px solid transparent;font-size:64px;font-weight:800;margin-bottom:8px}
+.st img{width:100%;height:100%;object-fit:cover}
+.st.on .art{border-color:var(--hot);box-shadow:0 0 30px var(--hot)}
+.st small{display:block;color:var(--mute)}
+#stop,#edit{margin-top:10px;width:100%}
+#edit label{display:block;margin:10px 0}
+</style></head><body>
+<header><h1 id="now">Radio éteinte</h1><p id="track">Choisis une station.</p><button id="stop">Couper la radio</button></header>
+<main id="list"></main>
+<div id="edit" hidden><label>Image de la station en cours <input id="img" type="file" accept="image/*"></label><label>Ajouter des titres à la radio en cours <input id="more" type="file" accept="audio/*,.mp3,.m4a" multiple></label><button id="del">Retirer cette station</button></div>
+<h2>Ajouter une station</h2>
+<input id="style" placeholder="Style (rock, rap, électro…)">
+<input id="name" placeholder="Nom de la station">
+<input id="files" type="file" accept="audio/*,.mp3" multiple>
+<label>Image (facultative) <input id="pic" type="file" accept="image/*"></label>
+<button id="add">Enregistrer la station</button>
+<p id="msg" role="status">Version 4</p>
+<audio id="a" preload="auto"></audio>
+<script>
+const $=id=>document.getElementById(id);
+let db,stations=[],cur=null,idx=0,url;
+const req=r=>new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
+const store=m=>db.transaction('s',m).objectStore('s');
+
+function meta(blob){return new Promise(ok=>{
+  const t=new Audio(),u=URL.createObjectURL(blob);
+  const end=d=>{clearTimeout(timer);t.onloadedmetadata=t.onerror=null;URL.revokeObjectURL(u);ok(isFinite(d)?d:0)};
+  const timer=setTimeout(()=>end(0),6000);
+  t.preload='metadata';t.onloadedmetadata=()=>end(t.duration);t.onerror=()=>end(0);
+  t.src=u;t.load();
+})}
+/* lit le fichier, force son type audio, puis mesure sa durée (décodage complet en secours) */
+async function readTrack(f){
+  const buf=await f.arrayBuffer();
+  if(!buf.byteLength)throw new Error('fichier vide ou non téléchargé');
+  const ext=f.name.split('.').pop().toLowerCase();
+  const type={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',wav:'audio/wav'}[ext]||f.type||'audio/mpeg';
+  const file=new Blob([buf],{type});
+  let dur=await meta(file);
+  if(!dur)dur=(await new OfflineAudioContext(1,1,44100).decodeAudioData(buf)).duration;
+  return{name:f.name,dur,file};
+}
+/* mélange stable des titres de la playlist */
+function program(tracks,seed){
+  const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  return tracks.map(t=>[rnd(),t]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+}
+function live(s){
+  let t=(Date.now()/1000)%s.list.reduce((n,x)=>n+x.dur,0);
+  for(let i=0;i<s.list.length;i++){if(t<s.list[i].dur)return[i,t];t-=s.list[i].dur}
+  return[0,0];
+}
+function playAt(i,pos){
+  const a=$('a'),t=cur.list[idx=i];
+  if(url)URL.revokeObjectURL(url);
+  a.src=url=URL.createObjectURL(t.file);
+  a.onloadedmetadata=()=>{if(pos)a.currentTime=pos};
+  a.play().catch(()=>$('track').textContent='Touche à nouveau la station pour lancer le son.');
+  $('now').textContent=cur.name;
+  $('track').textContent=t.name.replace(/\.\w+$/,'');
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:$('track').textContent,artist:cur.name,album:cur.style});
+}
+function tune(s){cur=s;playAt(...live(s));render()}
+function zap(d){if(stations.length)tune(stations[(stations.indexOf(cur)+d+stations.length)%stations.length])}
+function off(){$('a').pause();cur=null;$('now').textContent='Radio éteinte';$('track').textContent='Choisis une station.';render()}
+let imgs=[];
+function render(){
+  const box=$('list'),x=box.scrollLeft;box.textContent='';
+  imgs.forEach(u=>URL.revokeObjectURL(u));imgs=[];
+  $('edit').hidden=!cur;$('del').textContent='Retirer cette station';
+  if(!stations.length)box.textContent='Aucune station. Ajoutes-en une ci-dessous.';
+  stations.sort((a,b)=>a.style.localeCompare(b.style)||a.name.localeCompare(b.name));
+  for(const s of stations){
+    const b=document.createElement('button'),art=document.createElement('span'),n=document.createElement('strong'),st=document.createElement('small');
+    b.className=s===cur?'st on':'st';art.className='art';n.textContent=s.name;st.textContent=s.style;
+    if(s.image){const i=new Image();i.src=URL.createObjectURL(s.image);imgs.push(i.src);i.alt='';art.append(i)}
+    else art.textContent=s.name[0].toUpperCase();
+    b.append(art,n,st);b.onclick=()=>tune(s);box.append(b);
+  }
+  box.scrollLeft=x;
+}
+$('img').onchange=async()=>{
+  const s=cur,f=$('img').files[0];if(!s||!f)return;
+  s.image=f;const {list,...data}=s;
+  try{await req(store('readwrite').put(data))}catch(e){$('msg').textContent='Image non enregistrée : '+e.message}
+  $('img').value='';render();
+};
+$('more').onchange=async()=>{
+  const s=cur,files=[...$('more').files];if(!s||!files.length)return;
+  $('msg').textContent='Import en cours…';
+  const added=[];let failed=0;
+  for(const f of files){try{added.push(await readTrack(f))}catch(e){failed++}}
+  try{
+    const {list,...data}=s;data.tracks=[...s.tracks,...added];
+    await req(store('readwrite').put(data));
+    const playing=s.list[idx];
+    s.tracks=data.tracks;s.list=program(s.tracks,s.id%2147483646+1);
+    if(cur===s)idx=s.list.indexOf(playing);
+    $('msg').textContent=added.length+' titres ajoutés, '+failed+' en échec.';
+  }catch(e){$('msg').textContent='Ajout impossible : '+e.message}
+  $('more').value='';
+};
+$('del').onclick=async()=>{
+  const s=cur;if(!s)return;
+  if($('del').textContent!=='Confirmer le retrait'){$('del').textContent='Confirmer le retrait';return}
+  await req(store('readwrite').delete(s.id));
+  stations=stations.filter(x=>x!==s);off();
+};
+$('add').onclick=async()=>{
+  const files=[...$('files').files],name=$('name').value.trim(),style=$('style').value.trim();
+  if(!files.length||!name||!style){$('msg').textContent='Remplis le style, le nom et choisis des MP3.';return}
+  $('add').disabled=true;$('msg').textContent='Import en cours…';
+  try{
+    const tracks=[];
+    let bad='';
+    for(const f of files){
+      $('msg').textContent='Import de '+f.name+'…';
+      try{tracks.push(await readTrack(f))}catch(e){bad=f.name+' ('+f.size+' octets) : '+e.name+' '+e.message}
+    }
+    if(!tracks.length)throw new Error('aucun fichier audio lisible. '+bad);
+    const s={id:Date.now(),name,style,tracks,image:$('pic').files[0]};
+    await req(store('readwrite').put(s));
+    stations.push({...s,list:program(tracks,s.id%2147483646+1)});
+    $('msg').textContent=tracks.length+' fichiers enregistrés.';
+    $('name').value=$('files').value=$('pic').value='';render();
+  }catch(e){$('msg').textContent='Import impossible : '+e.message}
+  $('add').disabled=false;
+};
+$('a').onended=()=>cur&&playAt((idx+1)%cur.list.length,0);
+$('stop').onclick=off;
+if('mediaSession'in navigator){
+  const m=navigator.mediaSession;
+  m.setActionHandler('nexttrack',()=>zap(1));
+  m.setActionHandler('previoustrack',()=>zap(-1));
+  m.setActionHandler('play',()=>cur&&tune(cur));
+  m.setActionHandler('pause',()=>$('a').pause());
+}
+(async()=>{
+  const o=indexedDB.open('radio',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('s',{keyPath:'id'});
+  db=await req(o);
+  stations=(await req(store('readonly').getAll())).map(s=>({...s,list:program(s.tracks,s.id%2147483646+1)}));
+  render();
+  navigator.storage?.persist?.();
+})().catch(e=>$('msg').textContent='Stockage indisponible : '+e.message);
+navigator.serviceWorker?.register('sw.js');
+</script></body></html>
